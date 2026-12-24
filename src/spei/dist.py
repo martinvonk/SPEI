@@ -4,11 +4,23 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Literal
 
-from numpy import std
+import numpy as np
+from numpy import isfinite, std
 from pandas import Series
+from scipy.optimize import minimize
 from scipy.stats import kstest
 
-from ._typing import ContinuousDist
+from ._typing import ContinuousDist, FitMethod
+
+# scipy.optimize.minimize methods that accept bounds.
+_BOUNDED_METHODS = {
+    "L-BFGS-B",
+    "TNC",
+    "SLSQP",
+    "trust-constr",
+    "Nelder-Mead",
+    "Powell",
+}
 
 
 @dataclass
@@ -34,9 +46,11 @@ class Dist:
         Attribute storing additional distribution parameters (if applicable).
     p0 : float
         The probability of zero values in the data. Only calculated if prob_zero=True.
-    fit_method : Literal["MLE", "MM"], default="MLE"
+    fit_method : FitMethod, default="MLE"
         The method used for fitting the distribution. The default is "MLE"
-        (Maximum Likelihood Estimate); "MM" (Method of Moments) is also available.
+        (Maximum Likelihood Estimate); "MM" (Method of Moments) is also
+        available. Any other value is passed as method= to
+        scipy.optimize.minimize.
 
     Notes
     -----
@@ -54,7 +68,7 @@ class Dist:
     prob_zero: bool = field(default=False, init=True, repr=False)
     p0: float = field(default=0.0, init=False, repr=False)
     data_window: Series | None = field(default=None, init=True, repr=False)
-    fit_method: Literal["MLE", "MM"] = field(default="MLE", init=True, repr=False)
+    fit_method: FitMethod = field(default="MLE", init=True, repr=False)
 
     def __post_init__(self):
         """Post initializes the Dist class by fitting the distribution."""
@@ -71,7 +85,9 @@ class Dist:
 
     @staticmethod
     def fit_dist(
-        data: Series, dist: ContinuousDist, fit_method: Literal["MLE", "MM"] = "MLE"
+        data: Series,
+        dist: ContinuousDist,
+        fit_method: FitMethod = "MLE",
     ) -> tuple[list[float] | None, float, float]:
         """Fits a Scipy continuous distribution to the data.
 
@@ -81,10 +97,17 @@ class Dist:
             The input data for fitting.
         dist : ContinuousDist
             The continuous distribution to be fitted.
-        fit_method : Literal["MLE", "MM"], optional
-            The method used for fitting the distribution. The
-            default is “MLE” (Maximum Likelihood Estimate);
-            “MM” (Method of Moments) is also available.
+        fit_method : FitMethod, optional
+            The method used for fitting the distribution. "MLE" (Maximum
+            Likelihood Estimate, the default) and "MM" (Method of Moments)
+            are passed to Scipy's dist.fit; any other value is passed as
+            method= to scipy.optimize.minimize, minimizing the negative
+            log-likelihood from a method-of-moments starting point with loc
+            started below the data minimum. The fit with the higher
+            log-likelihood of the optimizer result and the default "MLE" fit
+            is returned, so an optimizer method never returns a worse fit
+            than "MLE"; a finite optimizer result is accepted even when the
+            optimizer reports no convergence (e.g. maxiter reached).
 
         Returns
         -------
@@ -92,17 +115,70 @@ class Dist:
             Tuple containing distribution parameters (pars, loc, scale).
 
         """
-        fit_tuple = dist.fit(
-            data,
-            scale=std(data),  # initial guess
-            method=fit_method,
-        )
-        if len(fit_tuple) == 2:
-            loc, scale = fit_tuple
-            pars = None
+        if fit_method == "MM":
+            *pars, loc, scale = dist.fit(data, method="MM")
+        elif fit_method == "MLE":
+            *pars, loc, scale = dist.fit(
+                data,
+                scale=std(data),  # initial guess
+                method="MLE",
+            )
         else:
-            *pars, loc, scale = fit_tuple
-        return pars, loc, scale
+            x = np.asarray(data, dtype=float)
+            n_pars = dist.numargs
+            scale0 = std(x)
+            x_min = float(np.min(x))
+            if n_pars:
+                x0_shapes = [(np.mean(x) / scale0) ** 2] * n_pars
+            else:
+                x0_shapes = []
+            # Start loc below the data minimum so the NLL is finite at x0 for
+            # distributions with a loc-dependent lower support bound (gamma,
+            # fisk, beta, ...), and cap loc at the support boundary for bounded
+            # methods so the search cannot wander into the infinite-NLL region.
+            # Distributions with full real support (e.g. norm) keep loc
+            # unconstrained, since their optimum loc can exceed min(x).
+            try:
+                lower, _ = dist.support(*x0_shapes)
+            except (TypeError, ValueError):
+                lower = -np.inf
+            if np.isfinite(lower):
+                loc_cap = float(np.nextafter(x_min - lower * scale0, -np.inf))
+                loc0 = x_min - lower * scale0 - max(scale0, 1e-8)
+            else:
+                loc_cap = None
+                loc0 = 0.0
+            x0 = x0_shapes + [loc0, scale0]
+            loc_bound = (None, loc_cap) if loc_cap is not None else (None, None)
+            bounds = [(1e-8, None)] * n_pars + [loc_bound, (1e-8, None)]
+
+            def nll(theta):
+                *shapes, loc, scale = theta
+                value = -dist.logpdf(x, *shapes, loc=loc, scale=scale).sum()
+                return value if isfinite(value) else np.inf
+
+            kw = {"bounds": bounds} if fit_method in _BOUNDED_METHODS else {}
+            try:
+                res = minimize(nll, x0, method=fit_method, **kw)
+            except ValueError:
+                res = None
+            opt_nll = np.inf
+            if res is not None and all(isfinite(v) for v in res.x):
+                opt_nll = nll(res.x)
+            # Reference fit with the default MLE method; return whichever fit
+            # has the higher log-likelihood. A finite optimizer result is
+            # accepted even when res.success is False (e.g. maxiter reached),
+            # but finite yet poor local optima (e.g. near the support
+            # boundary) lose to the MLE reference, so an optimizer method
+            # never returns a worse fit than the plain "MLE" fit.
+            *pars, loc, scale = dist.fit(
+                data,
+                scale=std(data),  # initial guess
+                method="MLE",
+            )
+            if opt_nll < nll([*pars, loc, scale]):
+                *pars, loc, scale = res.x
+        return (pars or None), loc, scale
 
     def cdf(self) -> Series:
         """Compute cumulative density function of a Scipy Continuous Distribution."""
