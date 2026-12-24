@@ -96,3 +96,13 @@ Jakubczyk, T. and Leśny, J. (2026). A Framework for Evaluating Meteorological D
 Fuentes, I., Osorio, V., Jordan, C. and Vervoort, R. W. (2026). Drought propagation and recovery dynamics across hydroclimatic pathways: Predictors and timescale dependence in Chile. Journal of Hydrology: Regional Studies 67, 103797. https://doi.org/10.1016/j.ejrh.2026.103797
 
 Andrade, F. M., Molowny-Horas, R. and Fernández-Martínez, M. (2026). Silent Alarms? Unveiling Destabilization Risk in Terrestrial Ecosystem Carbon Fluxes. Global Change Biology 32, no. 10: e71100. https://doi.org/10.1111/gcb.71100.
+
+Garcia, D., Simão, D., Rolim, J., Santos, J. A., & Paredes, P. (2026). Seasonal Forecasts as a Tool for Agricultural Drought Early Warning in Portugal. Climate, 14(11), 239. https://doi.org/10.3390/cli14110239
+
+Hwang, J., & Lee, K.-K. (2026). Characterizing spatiotemporal groundwater level variability using feature-based time-series clustering and standardized drought indices: Implications for data-driven regional groundwater drought management. Groundwater for Sustainable Development, 35, Article 101707. https://doi.org/10.1016/j.gsd.2026.101707
+
+Compaoré, C., Kiébré, R., et al. (2026). Station-Based Characterization of Seasonal Drought across Burkina Faso’s Climatic Zones: Insights from SPI-3 and SPEI-3 (1981-2021). Atmospheric and Climate Sciences. https://doi.org/10.4236/acs.2026.163032
+
+Pérez-Juárez, B. G., & Jaramillo-Moreno, A. (2026). Interacciones macroclimáticas en la severidad de la sequía en la región de Lerma-Cutzamala. Ciencia Nicolaita. https://doi.org/10.35830/cn.vi97.943
+
+Mamun, S. B. (2026). Assessing drought responses among smallholder farms with Sentinel-1/2 satellite data in a semi-arid region in Kenya. Helda – University of Helsinki Institutional Repository. http://hdl.handle.net/10138/642956
