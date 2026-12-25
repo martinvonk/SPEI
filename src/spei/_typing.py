@@ -13,12 +13,6 @@ FitMethod = Literal[
     "MLE",
     "MM",
     "Nelder-Mead",
-    "Powell",
-    "CG",
-    "BFGS",
-    "L-BFGS-B",
-    "TNC",
     "COBYLA",
     "SLSQP",
-    "trust-constr",
 ]
