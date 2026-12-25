@@ -99,7 +99,10 @@ class Dist:
             are passed to Scipy's dist.fit; any other value is passed as
             method= to scipy.optimize.minimize, minimizing the negative
             log-likelihood from a method-of-moments starting point
-            (shape=(mean/std)^2, loc=0, scale=std). The raw optimizer result
+            (shape=(mean/std)^2, scale=std; loc starts at the mean for
+            distributions with full support, at 0 when min(x) lies inside
+            the support, and 0.1*std below the support boundary otherwise).
+            The raw optimizer result
             is returned as-is; a WARNING is logged when the optimizer does not
             converge, returns non-finite parameters, or the log-likelihood at
             the returned parameters is not finite. Fit results are logged
@@ -137,7 +140,19 @@ class Dist:
                 *shapes, loc, scale = theta
                 return -dist.logpdf(x, *shapes, loc=loc, scale=scale).sum()
 
-            x0 = [(np.mean(x) / scale0) ** 2] * dist.numargs + [0.0, scale0]
+            x0_shapes = [(np.mean(x) / scale0) ** 2] * dist.numargs
+            try:
+                lower, _ = dist.support(*x0_shapes)
+            except (TypeError, ValueError):
+                lower = -np.inf
+            x_min = float(np.min(x))
+            if not np.isfinite(lower):
+                loc0 = float(np.mean(x))
+            elif lower * scale0 >= x_min:
+                loc0 = x_min - lower * scale0 - 0.1 * scale0
+            else:
+                loc0 = 0.0
+            x0 = x0_shapes + [loc0, scale0]
             logger.debug(
                 "Fit %s with %r: start x0=%s",
                 dist.name,
