@@ -132,7 +132,8 @@ class Dist:
             x = np.asarray(data, dtype=float)
             scale0 = std(x)
 
-            def nll(theta):
+            def nll(theta) -> float:
+                """Negative log-likelihood function for the distribution."""
                 *shapes, loc, scale = theta
                 return -dist.logpdf(x, *shapes, loc=loc, scale=scale).sum()
 
