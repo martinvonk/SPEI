@@ -8,7 +8,7 @@ from numpy import ceil, interp, linspace, nan
 from pandas import DataFrame, Grouper, Series, Timedelta, Timestamp
 from scipy.stats import beta, fisk, gamma, genextreme, norm
 
-from ._typing import ContinuousDist
+from ._typing import ContinuousDist, FitMethod
 from .dist import Dist
 from .utils import (
     daily_window_group_yearly_df,
@@ -359,9 +359,11 @@ class SI:
         larger than zero data data within the window is used to fit the
         distribution for the series. fit_window must be a odd number larger
         than 3 when used.
-    fit_method : Literal["MLE", "MM"], default="MLE"
+    fit_method : FitMethod, default="MLE"
         The method used for fitting the distribution. The default is "MLE"
-        (Maximum Likelihood Estimate); "MM" (Method of Moments) is also available.
+        (Maximum Likelihood Estimate); "MM" (Method of Moments) is also
+        available. Any other value is passed as method= to
+        scipy.optimize.minimize.
     prob_zero : bool, default=False
         Flag indicating whether the probability of zero values in the series is
         calculated by the occurence.
@@ -387,7 +389,7 @@ class SI:
     timescale: int = 0
     fit_freq: str | None = field(default=None)
     fit_window: int = field(default=0)
-    fit_method: Literal["MLE", "MM"] = field(default="MLE", repr=False)
+    fit_method: FitMethod = field(default="MLE", repr=False)
     prob_zero: bool = field(default=False)
     normal_scores_transform: bool = field(default=False)
     agg_func: Literal["sum", "mean"] = "sum"

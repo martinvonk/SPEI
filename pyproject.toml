@@ -44,7 +44,7 @@ version = { attr = "spei._version.__version__" }
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
-module = ["matplotlib.*", "scipy.stats.*"]
+module = ["matplotlib.*", "scipy.optimize.*", "scipy.stats.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
