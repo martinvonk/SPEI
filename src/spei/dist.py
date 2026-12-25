@@ -1,5 +1,6 @@
 """Module for fitting distributions to data and performing statistical tests."""
 
+import logging
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Literal
@@ -21,6 +22,8 @@ _BOUNDED_METHODS = {
     "Nelder-Mead",
     "Powell",
 }
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -57,6 +60,7 @@ class Dist:
     The `fit_dist` method uses the `dist.fit` function from Scipy to estimate
     distribution parameters. If the fitted distribution requires additional
     parameters beyond `loc` and `scale`, they are stored in the `pars` attribute.
+    Fit results are logged at DEBUG level on the "spei.dist" logger.
 
     """
 
@@ -103,11 +107,12 @@ class Dist:
             are passed to Scipy's dist.fit; any other value is passed as
             method= to scipy.optimize.minimize, minimizing the negative
             log-likelihood from a method-of-moments starting point with loc
-            started below the data minimum. The fit with the higher
-            log-likelihood of the optimizer result and the default "MLE" fit
-            is returned, so an optimizer method never returns a worse fit
-            than "MLE"; a finite optimizer result is accepted even when the
-            optimizer reports no convergence (e.g. maxiter reached).
+            started below the data minimum. A finite optimizer result is
+            accepted even when the optimizer reports no convergence (e.g.
+            maxiter reached); the default "MLE" fit is used as a fallback
+            only when the optimization raises an error or returns non-finite
+            parameters or an infinite negative log-likelihood. Fit results
+            are logged at DEBUG level.
 
         Returns
         -------
@@ -160,24 +165,35 @@ class Dist:
             kw = {"bounds": bounds} if fit_method in _BOUNDED_METHODS else {}
             try:
                 res = minimize(nll, x0, method=fit_method, **kw)
-            except ValueError:
+            except ValueError as e:
+                logger.debug("Optimizer %r raised: %s", fit_method, e)
                 res = None
-            opt_nll = np.inf
-            if res is not None and all(isfinite(v) for v in res.x):
-                opt_nll = nll(res.x)
-            # Reference fit with the default MLE method; return whichever fit
-            # has the higher log-likelihood. A finite optimizer result is
-            # accepted even when res.success is False (e.g. maxiter reached),
-            # but finite yet poor local optima (e.g. near the support
-            # boundary) lose to the MLE reference, so an optimizer method
-            # never returns a worse fit than the plain "MLE" fit.
-            *pars, loc, scale = dist.fit(
-                data,
-                scale=std(data),  # initial guess
-                method="MLE",
-            )
-            if opt_nll < nll([*pars, loc, scale]):
+            if (
+                res is not None
+                and all(isfinite(v) for v in res.x)
+                and isfinite(nll(res.x))
+            ):
+                # Accept a finite result even when res.success is False
+                # (e.g. maxiter reached).
                 *pars, loc, scale = res.x
+            else:
+                logger.debug(
+                    "Optimizer %r returned no usable fit; falling back to MLE.",
+                    fit_method,
+                )
+                *pars, loc, scale = dist.fit(
+                    data,
+                    scale=std(data),  # initial guess
+                    method="MLE",
+                )
+        logger.debug(
+            "Fit %s with fit_method=%r: pars=%s, loc=%.6g, scale=%.6g",
+            dist.name,
+            fit_method,
+            [float(p) for p in pars] or None,
+            float(loc),
+            float(scale),
+        )
         return (pars or None), loc, scale
 
     def cdf(self) -> Series:

@@ -1,5 +1,7 @@
 """Tests for the fit_method optimizer-method passthrough."""
 
+import logging
+
 from numpy import isfinite
 from numpy.random import default_rng
 from pandas import Series, date_range
@@ -9,7 +11,6 @@ from spei import SI
 from spei.dist import Dist
 
 FIT_METHODS = ["MLE", "MM", "L-BFGS-B", "Nelder-Mead"]
-OPTIMIZER_METHODS = ["L-BFGS-B", "Nelder-Mead", "Powell", "CG", "BFGS", "SLSQP"]
 
 
 def _gamma_loglik(data: Series, fitted: Dist) -> float:
@@ -74,16 +75,6 @@ def test_fit_method_default_mle() -> None:
     assert SI(indexed, dist=gamma, fit_freq="MS").fit_method == "MLE"
 
 
-def test_optimizer_methods_not_worse_than_mle() -> None:
-    """An optimizer method never returns a worse fit than the plain MLE fit
-    (the better log-likelihood of both is kept)."""
-    data = Series(default_rng(0).normal(100, 5, 200))
-    ll_mle = _gamma_loglik(data, Dist(data, dist=gamma, fit_method="MLE"))
-    for fit_method in OPTIMIZER_METHODS:
-        ll = _gamma_loglik(data, Dist(data, dist=gamma, fit_method=fit_method))
-        assert ll >= ll_mle - 1e-6, f"{fit_method}: {ll} < MLE {ll_mle}"
-
-
 def test_fit_method_lbfgsb_norm_loc() -> None:
     """The loc cap only applies to distributions with a loc-dependent lower
     support bound; for norm (full real support) the optimum loc (the mean)
@@ -102,3 +93,14 @@ def test_fit_method_lbfgsb_negative_data() -> None:
     assert fitted.pars is not None
     assert all(isfinite(p) for p in (*fitted.pars, fitted.loc, fitted.scale))
     assert fitted.loc < float(data.min())
+
+
+def test_fit_dist_logs_debug(caplog) -> None:
+    """Fit results are logged at DEBUG level on the spei.dist logger."""
+    data = Series(default_rng(42).gamma(2.0, 3.0, 200))
+    with caplog.at_level(logging.DEBUG, logger="spei.dist"):
+        Dist(data, dist=gamma, fit_method="L-BFGS-B")
+    records = [r for r in caplog.records if r.name == "spei.dist"]
+    assert records, "Expected DEBUG records from the spei.dist logger"
+    assert all(r.levelname == "DEBUG" for r in records)
+    assert "L-BFGS-B" in caplog.text
