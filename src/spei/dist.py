@@ -6,22 +6,12 @@ from functools import partial
 from typing import Literal
 
 import numpy as np
-from numpy import isfinite, std
+from numpy import std
 from pandas import Series
 from scipy.optimize import minimize
 from scipy.stats import kstest
 
 from ._typing import ContinuousDist, FitMethod
-
-# scipy.optimize.minimize methods that accept bounds.
-_BOUNDED_METHODS = {
-    "L-BFGS-B",
-    "TNC",
-    "SLSQP",
-    "trust-constr",
-    "Nelder-Mead",
-    "Powell",
-}
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +50,9 @@ class Dist:
     The `fit_dist` method uses the `dist.fit` function from Scipy to estimate
     distribution parameters. If the fitted distribution requires additional
     parameters beyond `loc` and `scale`, they are stored in the `pars` attribute.
-    Fit results are logged at DEBUG level on the "spei.dist" logger.
+    Fit results are logged at DEBUG level and fit problems (non-convergence,
+    non-finite or invalid parameters) at WARNING level on the "spei.dist"
+    logger.
 
     """
 
@@ -106,13 +98,12 @@ class Dist:
             Likelihood Estimate, the default) and "MM" (Method of Moments)
             are passed to Scipy's dist.fit; any other value is passed as
             method= to scipy.optimize.minimize, minimizing the negative
-            log-likelihood from a method-of-moments starting point with loc
-            started below the data minimum. A finite optimizer result is
-            accepted even when the optimizer reports no convergence (e.g.
-            maxiter reached); the default "MLE" fit is used as a fallback
-            only when the optimization raises an error or returns non-finite
-            parameters or an infinite negative log-likelihood. Fit results
-            are logged at DEBUG level.
+            log-likelihood from a method-of-moments starting point
+            (shape=(mean/std)^2, loc=0, scale=std). The raw optimizer result
+            is returned as-is; a WARNING is logged when the optimizer does not
+            converge, returns non-finite parameters, or the log-likelihood at
+            the returned parameters is not finite. Fit results are logged
+            at DEBUG level.
 
         Returns
         -------
@@ -122,6 +113,15 @@ class Dist:
         """
         if fit_method == "MM":
             *pars, loc, scale = dist.fit(data, method="MM")
+            if not all(np.isfinite(v) for v in (*pars, loc, scale)) or scale <= 0:
+                logger.warning(
+                    "Method of moments fit of %s returned invalid parameters: "
+                    "pars=%s, loc=%s, scale=%s",
+                    dist.name,
+                    pars,
+                    loc,
+                    scale,
+                )
         elif fit_method == "MLE":
             *pars, loc, scale = dist.fit(
                 data,
@@ -130,62 +130,34 @@ class Dist:
             )
         else:
             x = np.asarray(data, dtype=float)
-            n_pars = dist.numargs
             scale0 = std(x)
-            x_min = float(np.min(x))
-            if n_pars:
-                x0_shapes = [(np.mean(x) / scale0) ** 2] * n_pars
-            else:
-                x0_shapes = []
-            # Start loc below the data minimum so the NLL is finite at x0 for
-            # distributions with a loc-dependent lower support bound (gamma,
-            # fisk, beta, ...), and cap loc at the support boundary for bounded
-            # methods so the search cannot wander into the infinite-NLL region.
-            # Distributions with full real support (e.g. norm) keep loc
-            # unconstrained, since their optimum loc can exceed min(x).
-            try:
-                lower, _ = dist.support(*x0_shapes)
-            except (TypeError, ValueError):
-                lower = -np.inf
-            if np.isfinite(lower):
-                loc_cap = float(np.nextafter(x_min - lower * scale0, -np.inf))
-                loc0 = x_min - lower * scale0 - max(scale0, 1e-8)
-            else:
-                loc_cap = None
-                loc0 = 0.0
-            x0 = x0_shapes + [loc0, scale0]
-            loc_bound = (None, loc_cap) if loc_cap is not None else (None, None)
-            bounds = [(1e-8, None)] * n_pars + [loc_bound, (1e-8, None)]
 
             def nll(theta):
                 *shapes, loc, scale = theta
-                value = -dist.logpdf(x, *shapes, loc=loc, scale=scale).sum()
-                return value if isfinite(value) else np.inf
+                return -dist.logpdf(x, *shapes, loc=loc, scale=scale).sum()
 
-            kw = {"bounds": bounds} if fit_method in _BOUNDED_METHODS else {}
-            try:
-                res = minimize(nll, x0, method=fit_method, **kw)
-            except ValueError as e:
-                logger.debug("Optimizer %r raised: %s", fit_method, e)
-                res = None
+            x0 = [(np.mean(x) / scale0) ** 2] * dist.numargs + [0.0, scale0]
+            logger.debug(
+                "Fit %s with %r: start x0=%s",
+                dist.name,
+                fit_method,
+                [float(v) for v in x0],
+            )
+            res = minimize(nll, x0, method=fit_method)
             if (
-                res is not None
-                and all(isfinite(v) for v in res.x)
-                and isfinite(nll(res.x))
+                not res.success
+                or not np.all(np.isfinite(res.x))
+                or not np.isfinite(nll(res.x))
             ):
-                # Accept a finite result even when res.success is False
-                # (e.g. maxiter reached).
-                *pars, loc, scale = res.x
-            else:
-                logger.debug(
-                    "Optimizer %r returned no usable fit; falling back to MLE.",
+                logger.warning(
+                    "Fit %s with %r went wrong: success=%s, %s; x=%s",
+                    dist.name,
                     fit_method,
+                    res.success,
+                    res.message,
+                    res.x,
                 )
-                *pars, loc, scale = dist.fit(
-                    data,
-                    scale=std(data),  # initial guess
-                    method="MLE",
-                )
+            *pars, loc, scale = res.x
         logger.debug(
             "Fit %s with fit_method=%r: pars=%s, loc=%.6g, scale=%.6g",
             dist.name,

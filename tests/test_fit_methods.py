@@ -13,14 +13,13 @@ from spei.dist import Dist
 FIT_METHODS = ["MLE", "MM", "L-BFGS-B", "Nelder-Mead"]
 
 
-def _gamma_loglik(data: Series, fitted: Dist) -> float:
-    if fitted.pars is not None:
-        return float(
-            gamma.logpdf(
-                data.values, *fitted.pars, loc=fitted.loc, scale=fitted.scale
-            ).sum()
-        )
-    return float(gamma.logpdf(data.values, loc=fitted.loc, scale=fitted.scale).sum())
+def _spei_warnings(caplog) -> list[str]:
+    """WARNING messages logged on the spei.dist logger."""
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "spei.dist" and r.levelname == "WARNING"
+    ]
 
 
 def test_fit_methods_run_gamma() -> None:
@@ -43,21 +42,19 @@ def test_fit_methods_norm_pars_none() -> None:
         assert isfinite(fitted.loc) and isfinite(fitted.scale), fit_method
 
 
-def test_fit_method_lbfgsb_near_normal() -> None:
-    """Regression test for #113: on near-normal data the L-BFGS-B gamma fit
-    reaches a log-likelihood at least as high as the plain MLE fit, which can
-    stall far below the achievable optimum."""
+def test_fit_method_lbfgsb_near_normal_logs_warning(caplog) -> None:
+    """On near-normal data the basic L-BFGS-B gamma fit goes wrong (without
+    bounds it does not fix the #113 stall); the problem is visible as a
+    WARNING on the spei.dist logger."""
     data = Series(default_rng(0).normal(100, 5, 200))
-    ll_lbfgsb = _gamma_loglik(data, Dist(data, dist=gamma, fit_method="L-BFGS-B"))
-    ll_mle = _gamma_loglik(data, Dist(data, dist=gamma, fit_method="MLE"))
-    assert ll_lbfgsb >= ll_mle, (
-        f"L-BFGS-B log-likelihood {ll_lbfgsb} should be >= MLE {ll_mle}"
-    )
+    with caplog.at_level(logging.WARNING, logger="spei.dist"):
+        Dist(data, dist=gamma, fit_method="L-BFGS-B")
+    assert any("L-BFGS-B" in m for m in _spei_warnings(caplog))
 
 
 def test_fit_method_lbfgsb_constant_series() -> None:
-    """A constant series does not crash the optimizer path; the fit falls back
-    and returns finite parameters. Norm is used because gamma is degenerate on
+    """A constant series does not crash the optimizer path; the raw result
+    has finite parameters. Norm is used because gamma is degenerate on
     constant data (even the plain MLE fit raises there)."""
     data = Series([5.0] * 50)
     fitted = Dist(data, dist=norm, fit_method="L-BFGS-B")
@@ -75,24 +72,43 @@ def test_fit_method_default_mle() -> None:
     assert SI(indexed, dist=gamma, fit_freq="MS").fit_method == "MLE"
 
 
-def test_fit_method_lbfgsb_norm_loc() -> None:
-    """The loc cap only applies to distributions with a loc-dependent lower
-    support bound; for norm (full real support) the optimum loc (the mean)
-    exceeds min(data) and must remain reachable."""
+def test_fit_method_lbfgsb_norm_logs_warning(caplog) -> None:
+    """Without bounds the basic L-BFGS-B fit diverges even for norm data
+    (loc far from the mean); the problem is logged as a WARNING."""
     data = Series(default_rng(42).normal(100, 5, 200))
-    fitted = Dist(data, dist=norm, fit_method="L-BFGS-B")
-    assert abs(fitted.loc - float(data.mean())) < 0.5
+    with caplog.at_level(logging.WARNING, logger="spei.dist"):
+        Dist(data, dist=norm, fit_method="L-BFGS-B")
+    assert any("L-BFGS-B" in m for m in _spei_warnings(caplog))
 
 
-def test_fit_method_lbfgsb_negative_data() -> None:
-    """The optimizer path engages on data containing negative values: loc is
-    started below min(data) so the NLL is finite at the starting point."""
+def test_fit_method_lbfgsb_negative_data_logs_warning(caplog) -> None:
+    """With loc started at 0 on data containing negative values, the NLL is
+    infinite at the starting point and the fit violates the support; the
+    problem is logged as a WARNING."""
     data = Series(default_rng(42).gamma(2.0, 3.0, 200) - 10.0)
     assert float(data.min()) < 0
-    fitted = Dist(data, dist=fisk, fit_method="L-BFGS-B")
-    assert fitted.pars is not None
-    assert all(isfinite(p) for p in (*fitted.pars, fitted.loc, fitted.scale))
-    assert fitted.loc < float(data.min())
+    with caplog.at_level(logging.WARNING, logger="spei.dist"):
+        Dist(data, dist=fisk, fit_method="L-BFGS-B")
+    assert any("L-BFGS-B" in m for m in _spei_warnings(caplog))
+
+
+def test_fit_method_mm_invalid_params_logs_warning(caplog) -> None:
+    """MM can silently return invalid parameters (a negative scale) on
+    near-normal data; this is logged as a WARNING."""
+    data = Series(default_rng(0).normal(100, 5, 200))
+    with caplog.at_level(logging.WARNING, logger="spei.dist"):
+        Dist(data, dist=gamma, fit_method="MM")
+    assert any("Method of moments" in m for m in _spei_warnings(caplog))
+
+
+def test_fit_method_cobyla_infinite_ll_logs_warning(caplog) -> None:
+    """COBYLA can report success=True with finite parameters while the
+    log-likelihood at the result is -inf (support violation); the NLL check
+    in the warning condition catches this case."""
+    data = Series(default_rng(42).gamma(2.0, 3.0, 200) - 10.0)
+    with caplog.at_level(logging.WARNING, logger="spei.dist"):
+        Dist(data, dist=fisk, fit_method="COBYLA")
+    assert any("COBYLA" in m for m in _spei_warnings(caplog))
 
 
 def test_fit_dist_logs_debug(caplog) -> None:
