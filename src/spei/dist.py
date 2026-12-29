@@ -1,14 +1,19 @@
 """Module for fitting distributions to data and performing statistical tests."""
 
+import logging
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Literal
 
+import numpy as np
 from numpy import std
 from pandas import Series
+from scipy.optimize import minimize
 from scipy.stats import kstest
 
-from ._typing import ContinuousDist
+from ._typing import ContinuousDist, FitMethod
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -34,15 +39,20 @@ class Dist:
         Attribute storing additional distribution parameters (if applicable).
     p0 : float
         The probability of zero values in the data. Only calculated if prob_zero=True.
-    fit_method : Literal["MLE", "MM"], default="MLE"
+    fit_method : FitMethod, default="MLE"
         The method used for fitting the distribution. The default is "MLE"
-        (Maximum Likelihood Estimate); "MM" (Method of Moments) is also available.
+        (Maximum Likelihood Estimate); "MM" (Method of Moments) is also
+        available. Any other value is passed as method= to
+        scipy.optimize.minimize.
 
     Notes
     -----
     The `fit_dist` method uses the `dist.fit` function from Scipy to estimate
     distribution parameters. If the fitted distribution requires additional
     parameters beyond `loc` and `scale`, they are stored in the `pars` attribute.
+    Fit results are logged at DEBUG level and fit problems (non-convergence,
+    non-finite or invalid parameters) at WARNING level on the "spei.dist"
+    logger.
 
     """
 
@@ -54,7 +64,7 @@ class Dist:
     prob_zero: bool = field(default=False, init=True, repr=False)
     p0: float = field(default=0.0, init=False, repr=False)
     data_window: Series | None = field(default=None, init=True, repr=False)
-    fit_method: Literal["MLE", "MM"] = field(default="MLE", init=True, repr=False)
+    fit_method: FitMethod = field(default="MLE", init=True, repr=False)
 
     def __post_init__(self):
         """Post initializes the Dist class by fitting the distribution."""
@@ -71,7 +81,9 @@ class Dist:
 
     @staticmethod
     def fit_dist(
-        data: Series, dist: ContinuousDist, fit_method: Literal["MLE", "MM"] = "MLE"
+        data: Series,
+        dist: ContinuousDist,
+        fit_method: FitMethod = "MLE",
     ) -> tuple[list[float] | None, float, float]:
         """Fits a Scipy continuous distribution to the data.
 
@@ -81,10 +93,20 @@ class Dist:
             The input data for fitting.
         dist : ContinuousDist
             The continuous distribution to be fitted.
-        fit_method : Literal["MLE", "MM"], optional
-            The method used for fitting the distribution. The
-            default is “MLE” (Maximum Likelihood Estimate);
-            “MM” (Method of Moments) is also available.
+        fit_method : FitMethod, optional
+            The method used for fitting the distribution. "MLE" (Maximum
+            Likelihood Estimate, the default) and "MM" (Method of Moments)
+            are passed to Scipy's dist.fit; any other value is passed as
+            method= to scipy.optimize.minimize, minimizing the negative
+            log-likelihood from a method-of-moments starting point
+            (shape=(mean/std)^2, scale=std; loc starts at the mean for
+            distributions with full support, at 0 when min(x) lies inside
+            the support, and 0.1*std below the support boundary otherwise).
+            The raw optimizer result
+            is returned as-is; a WARNING is logged when the optimizer does not
+            converge, returns non-finite parameters, or the log-likelihood at
+            the returned parameters is not finite. Fit results are logged
+            at DEBUG level.
 
         Returns
         -------
@@ -92,17 +114,75 @@ class Dist:
             Tuple containing distribution parameters (pars, loc, scale).
 
         """
-        fit_tuple = dist.fit(
-            data,
-            scale=std(data),  # initial guess
-            method=fit_method,
-        )
-        if len(fit_tuple) == 2:
-            loc, scale = fit_tuple
-            pars = None
+        if fit_method == "MM":
+            *pars, loc, scale = dist.fit(data, method="MM")
+            if not all(np.isfinite(v) for v in (*pars, loc, scale)) or scale <= 0:
+                logger.warning(
+                    "Method of moments fit of %s returned invalid parameters: "
+                    "pars=%s, loc=%s, scale=%s",
+                    dist.name,
+                    pars,
+                    loc,
+                    scale,
+                )
+        elif fit_method == "MLE":
+            *pars, loc, scale = dist.fit(
+                data,
+                scale=std(data),  # initial guess
+                method="MLE",
+            )
         else:
-            *pars, loc, scale = fit_tuple
-        return pars, loc, scale
+            x = np.asarray(data, dtype=float)
+            scale0 = std(x)
+
+            def nll(theta) -> float:
+                """Negative log-likelihood function for the distribution."""
+                *shapes, loc, scale = theta
+                return -dist.logpdf(x, *shapes, loc=loc, scale=scale).sum()
+
+            x0_shapes = [(np.mean(x) / scale0) ** 2] * dist.numargs
+            try:
+                lower, _ = dist.support(*x0_shapes)
+            except (TypeError, ValueError):
+                lower = -np.inf
+            x_min = float(np.min(x))
+            if not np.isfinite(lower):
+                loc0 = float(np.mean(x))
+            elif lower * scale0 >= x_min:
+                loc0 = x_min - lower * scale0 - 0.1 * scale0
+            else:
+                loc0 = 0.0
+            x0 = x0_shapes + [loc0, scale0]
+            logger.debug(
+                "Fit %s with %r: start x0=%s",
+                dist.name,
+                fit_method,
+                [float(v) for v in x0],
+            )
+            res = minimize(nll, x0, method=fit_method)
+            if (
+                not res.success
+                or not np.all(np.isfinite(res.x))
+                or not np.isfinite(nll(res.x))
+            ):
+                logger.warning(
+                    "Fit %s with %r went wrong: success=%s, %s; x=%s",
+                    dist.name,
+                    fit_method,
+                    res.success,
+                    res.message,
+                    res.x,
+                )
+            *pars, loc, scale = res.x
+        logger.debug(
+            "Fit %s with fit_method=%r: pars=%s, loc=%.6g, scale=%.6g",
+            dist.name,
+            fit_method,
+            [float(p) for p in pars] or None,
+            float(loc),
+            float(scale),
+        )
+        return (pars or None), loc, scale
 
     def cdf(self) -> Series:
         """Compute cumulative density function of a Scipy Continuous Distribution."""
