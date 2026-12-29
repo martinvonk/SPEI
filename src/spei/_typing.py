@@ -13,6 +13,5 @@ FitMethod = Literal[
     "MLE",
     "MM",
     "Nelder-Mead",
-    "COBYLA",
     "SLSQP",
 ]
