@@ -8,11 +8,12 @@ from pandas import Series, date_range
 from scipy.stats import fisk, gamma, norm
 
 from spei import SI
+from spei._typing import FitMethod
 from spei.dist import Dist
 
 # Optimizer methods still in the FitMethod Literal (src/spei/_typing.py).
-OPTIMIZER_METHODS = ["Nelder-Mead", "COBYLA", "SLSQP"]
-FIT_METHODS = ["MLE", "MM", *OPTIMIZER_METHODS]
+FIT_METHODS = FitMethod.__args__  # type: ignore[attr-defined]
+MINIMIZE_METHODS = [x for x in FIT_METHODS if x not in ("MLE", "MM")]
 
 
 def _spei_warnings(caplog) -> list[str]:
@@ -50,7 +51,7 @@ def test_fit_method_near_normal_no_warning(caplog) -> None:
     here with a log-likelihood far below the MLE fit and was removed from
     the FitMethod Literal."""
     data = Series(default_rng(0).normal(100, 5, 200))
-    for fit_method in OPTIMIZER_METHODS:
+    for fit_method in MINIMIZE_METHODS:
         with caplog.at_level(logging.WARNING, logger="spei.dist"):
             fitted = Dist(data, dist=gamma, fit_method=fit_method)
         assert not _spei_warnings(caplog), fit_method
@@ -85,7 +86,7 @@ def test_fit_method_norm_matches_mle(caplog) -> None:
     data = Series(default_rng(42).normal(100, 5, 200))
     *_, loc, scale = norm.fit(data.values, method="MLE")
     ll_mle = norm.logpdf(data.values, loc=loc, scale=scale).sum()
-    for fit_method in OPTIMIZER_METHODS:
+    for fit_method in MINIMIZE_METHODS:
         with caplog.at_level(logging.WARNING, logger="spei.dist"):
             fitted = Dist(data, dist=norm, fit_method=fit_method)
         assert not _spei_warnings(caplog), fit_method
